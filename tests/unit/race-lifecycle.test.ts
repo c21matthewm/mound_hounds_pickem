@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   comparePickFieldDriverOrder,
   groupNumbersForPickFormat,
+  hasCompleteIndyQualifyingField,
   indy500GroupForQualifyingPosition,
   isValidAverageSpeedMph,
   pickLockAtForRace
@@ -133,5 +134,21 @@ describe("race lifecycle contracts", () => {
       "Doubleheader weekend"
     );
     expect(pickWindowDisplayName(races.slice(2), "Next race")).toBe("Next race");
+  });
+});
+
+describe("Indy 500 pick release", () => {
+  const qualifiers = Array.from({ length: 33 }, (_, index) => ({
+    qualifying_position: index + 1,
+    group_number: Math.min(8, Math.floor(index / 4) + 1)
+  }));
+
+  it("requires all 33 qualifying positions in the correct groups", () => {
+    expect(hasCompleteIndyQualifyingField(qualifiers)).toBe(true);
+    const first32 = qualifiers.slice(0, 32);
+    expect(hasCompleteIndyQualifyingField(first32)).toBe(false);
+    expect(hasCompleteIndyQualifyingField([...first32, qualifiers[0]])).toBe(false);
+    expect(hasCompleteIndyQualifyingField([...first32, { qualifying_position: 33, group_number: 7 }])).toBe(false);
+    expect(hasCompleteIndyQualifyingField([...first32, { qualifying_position: null, group_number: 8 }])).toBe(false);
   });
 });

@@ -9,12 +9,13 @@ vi.mock("@/lib/web-push", () => ({ isWebPushConfigured: mocks.configured }));
 vi.mock("@/lib/push-subscriptions", () => ({ loadPushSubscriptions: mocks.devices, loadCurrentPushSubscription: mocks.current, deliverDevicePush: mocks.deliver }));
 import { sendDuePickReminders } from "@/lib/pick-reminders";
 const person = { id: "fixture-user", full_name: "Private Fixture Name", team_name: "Private Team" };
-const race = (id = 1) => ({ id, race_name: id === 1 ? "First Race" : "Second Race", pick_format: "standard", pick_window_key: "fixture-window", qualifying_start_at: "2027-05-02T12:00:00Z", race_date: "2027-05-03T12:00:00Z", season_id: 1, round_number: id });
+const race = (id = 1) => ({ id, race_name: id === 1 ? "First Race" : "Second Race", pick_format: "standard", pick_window_key: "fixture-window", qualifying_start_at: "2027-05-02T12:00:00Z", race_date: "2027-05-02T18:00:00Z", results_status: "draft", season_id: 1, round_number: id });
 let races = [race()], picks: Array<{
     race_id: number;
     user_id: string;
 }> = [], queue: Array<Record<string, unknown>> = [];
 let nextId = 1;
+let qualifyingCount = 0;
 function fake() {
     const auth = { admin: { listUsers: vi.fn(async () => ({ data: { users: [{ id: person.id, email: "private@example.test" }] }, error: null })) } };
     const rpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
@@ -32,10 +33,12 @@ function fake() {
             string,
             unknown
         ]> = [];
-        const q = { select: () => q, eq: (key: string, value: unknown) => { filters.push([key, value]); return q; }, in: () => q, gt: () => q, order: () => q, limit: () => q, neq: () => q, delete: () => { method = "delete"; return q; }, update: (data: unknown) => { method = "update"; values = data; return q; }, upsert: (data: unknown) => { method = "upsert"; values = data; return q; }, then: (resolve: (v: unknown) => unknown) => {
+        const q = { select: () => q, returns: () => q, eq: (key: string, value: unknown) => { filters.push([key, value]); return q; }, in: () => q, gt: () => q, order: () => q, limit: () => q, neq: () => q, delete: () => { method = "delete"; return q; }, update: (data: unknown) => { method = "update"; values = data; return q; }, upsert: (data: unknown) => { method = "upsert"; values = data; return q; }, then: (resolve: (v: unknown) => unknown) => {
                 let data: unknown = [];
                 if (table === "races")
                     data = races;
+                else if (table === "race_driver_groups")
+                    data = Array.from({length: qualifyingCount}, (_, i) => ({ qualifying_position: i+1, group_number: Math.min(8,Math.floor(i/4)+1) }));
                 else if (table === "season_participants")
                     data = [{ profile_id: person.id }];
                 else if (table === "profiles")
@@ -63,7 +66,7 @@ function fake() {
     };
     return { auth, rpc, from };
 }
-beforeEach(() => { vi.resetAllMocks(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2027-05-01T12:00:00Z")); vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://fixture.example"); vi.stubEnv("PICK_EMAILS_ENABLED", "true"); vi.stubEnv("PICK_PUSH_ENABLED", "true"); races = [race()]; picks = []; queue = []; nextId = 1; mocks.season.mockResolvedValue({ id: 1 }); mocks.gate.mockResolvedValue({ status: "allowed" }); mocks.email.mockResolvedValue({ id: "fixture-email", skipped: false }); mocks.configured.mockReturnValue(true); mocks.devices.mockResolvedValue([{ id: "device-1", user_id: person.id }]); mocks.current.mockImplementation(async (_client, id) => ({ id, user_id: person.id })); mocks.deliver.mockResolvedValue({ status: "sent" }); mocks.client.mockReturnValue(fake()); });
+beforeEach(() => { vi.resetAllMocks(); vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2027-05-01T12:00:00Z")); vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://fixture.example"); vi.stubEnv("PICK_EMAILS_ENABLED", "true"); vi.stubEnv("PICK_PUSH_ENABLED", "true"); races = [race()]; picks = []; queue = []; nextId = 1; qualifyingCount = 0; mocks.season.mockResolvedValue({ id: 1 }); mocks.gate.mockResolvedValue({ status: "ready" }); mocks.email.mockResolvedValue({ id: "fixture-email", skipped: false }); mocks.configured.mockReturnValue(true); mocks.devices.mockResolvedValue([{ id: "device-1", user_id: person.id }]); mocks.current.mockImplementation(async (_client, id) => ({ id, user_id: person.id })); mocks.deliver.mockResolvedValue({ status: "sent" }); mocks.client.mockReturnValue(fake()); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 describe("independent reminder channels preserve domain gates", () => {
     it("keeps email-only delivery unchanged without device lookups", async () => { vi.stubEnv("PICK_PUSH_ENABLED", "false"); const result = await sendDuePickReminders(); expect(result.emailSent).toBe(1); expect(mocks.devices).not.toHaveBeenCalled(); expect(mocks.email.mock.calls[0][0]).toMatchObject({ to: "private@example.test", idempotencyKey: "pick-1-fixture-user-2d-email" }); expect(mocks.email.mock.calls[0][0].text).toContain("Private"); });
@@ -79,5 +82,21 @@ describe("independent reminder channels preserve domain gates", () => {
         mocks.deliver.mockResolvedValue({ status: "expired" });
     else
         mocks.current.mockResolvedValue(null); const result = await sendDuePickReminders(); expect(result.pushFailed).toBe(0); expect(result.queuePermanentFailed).toBe(0); expect(queue).toHaveLength(0); });
+    it("holds a reminder due on Sunday for a Monday race until race-week Monday", async () => {
+        races = [{ ...race(), qualifying_start_at: "2027-05-03T12:00:00Z", race_date: "2027-05-03T18:00:00Z" }];
+        vi.setSystemTime(new Date("2027-05-03T03:59:59Z"));
+        expect((await sendDuePickReminders()).reason).toBe("waiting_race_week");
+        expect(mocks.client().rpc).not.toHaveBeenCalled();
+        vi.setSystemTime(new Date("2027-05-03T04:00:00Z"));
+        expect((await sendDuePickReminders()).emailSent).toBe(1);
+    });
+    it("waits for the full Indy qualifying order before freezing or sending", async () => {
+        races = [{ ...race(), pick_format: "indy_500" }];
+        qualifyingCount = 32;
+        expect((await sendDuePickReminders()).reason).toBe("waiting_qualifying");
+        expect(mocks.client().rpc).not.toHaveBeenCalled();
+        qualifyingCount = 33;
+        expect((await sendDuePickReminders()).emailSent).toBe(1);
+    });
     it("previous-results gate blocks both channels before field or delivery work", async () => { mocks.gate.mockResolvedValue({ status: "blocked" }); const result = await sendDuePickReminders(); expect(result.reason).toBe("waiting_previous_results"); expect(mocks.devices).not.toHaveBeenCalled(); expect(mocks.client().rpc).not.toHaveBeenCalled(); });
 });

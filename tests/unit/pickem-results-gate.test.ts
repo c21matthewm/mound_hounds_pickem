@@ -215,7 +215,7 @@ describe("previous results gate", () => {
     expect(gate.status).toBe("blocked");
     if (gate.status !== "blocked") throw new Error("Expected blocked gate");
     expect(gate.shortMessage).toContain(`Race ${draftId} results`);
-    expect(gate.message).toContain("both doubleheader races");
+    expect(gate.message).toContain(`results for Race ${draftId} are published`);
     expect(gate.previousRaces.map((row) => row.id)).toEqual([1, 2]);
     expect(db.from).not.toHaveBeenCalled();
   });

@@ -209,13 +209,9 @@ export const getPreviousRaceResultsGate = async (
     ? ` (${diagnostics.resultCount}/${diagnostics.expectedResultCount} result rows saved)`
     : "";
   const waitingLabel = unpublishedRaces.map((candidate) => candidate.race_name).join(" and ");
-  const previousWindowLabel = previousRaces.length > 1
-    ? "both doubleheader races"
-    : previousRace.raceName;
-
   return {
     diagnostics,
-    message: `Picks for ${race.race_name} are unavailable until results for ${previousWindowLabel} are published and driver groups refresh${countText}.`,
+    message: `Picks for ${race.race_name} are unavailable until results for ${waitingLabel} are published${countText}.`,
     previousRace,
     previousRaces: previousRaceInfo,
     shortMessage: `Waiting for ${waitingLabel} results to be published${countText}.`,

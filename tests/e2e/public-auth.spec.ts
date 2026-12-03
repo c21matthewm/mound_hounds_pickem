@@ -25,7 +25,7 @@ test("public signup validates mismatched passwords and supports successful accou
 
   try {
     await page.goto("/signup");
-    await expect(page.locator("main")).toContainText("Create account");
+    await expect(page.getByRole("main", { name: "", exact: true })).toContainText("Create account");
 
     await page.locator('input[name="full_name"]').fill(fullName);
     await page.locator('input[name="team_name"]').fill(teamName);
@@ -34,7 +34,7 @@ test("public signup validates mismatched passwords and supports successful accou
     await page.locator('input[name="password"]').fill(password);
     await page.locator('input[name="confirm_password"]').fill(`${password}-mismatch`);
     await page.getByRole("button", { name: "Create account" }).click();
-    await expect(page.locator("main")).toContainText("Password confirmation does not match.");
+    await expect(page.getByRole("main", { name: "", exact: true })).toContainText("Password confirmation does not match.");
 
     await page.locator('input[name="full_name"]').fill(fullName);
     await page.locator('input[name="team_name"]').fill(teamName);
@@ -44,9 +44,9 @@ test("public signup validates mismatched passwords and supports successful accou
     await page.locator('input[name="confirm_password"]').fill(password);
     await page.getByRole("button", { name: "Create account" }).click();
 
-    await expect(page).toHaveURL(/\/onboarding|\/season-registration|\/login/);
-    await expect(page.locator("main")).toContainText(
-      /Account created and season registration confirmed\.|Season registration|Check your email to confirm your account\./
+    await expect(page).toHaveURL(/\/(?:dashboard|onboarding|season-registration|login)/);
+    await expect(page.getByRole("main", { name: "", exact: true })).toContainText(
+      /Signed in as \[PW AUTH|Account created and season registration confirmed\.|Season registration|Check your email to confirm your account\./
     );
 
     expect(clientIssues).toEqual([]);

@@ -5,8 +5,10 @@ import type { LeagueSeason } from "@/lib/seasons";
 import type { SeasonParticipation } from "@/lib/season-participation";
 import { isRegisteredForSeason } from "@/lib/season-participation";
 import { getPreviousRaceResultsGate } from "@/lib/pickem-results-gate";
-import { nextPickWindow, pickWindowOpensAt } from "@/lib/pick-windows";
+import { nextPickWindow, pickWindowOpensAt, pickWindowReleaseState } from "@/lib/pick-windows";
+import { INDY_QUALIFYING_LABEL, INDY_QUALIFYING_MESSAGE, scheduledPickMessage } from "@/lib/pick-release-copy";
 import {
+  hasCompleteIndyQualifyingField,
   pickLockAtForRace,
   type RacePickFormat
 } from "@/lib/race-format";
@@ -40,6 +42,7 @@ export type RaceWeekStatus =
   | "registration_required"
   | "season_complete"
   | "season_results_pending"
+  | "waiting_qualifying"
   | "waiting_results";
 
 export type RaceWeekAction = {
@@ -91,7 +94,8 @@ const actionForState = ({
   currentRace,
   isAdmin,
   isDoubleheader,
-  picksNotOpen,
+  release,
+  pickOpenAt,
   picksLocked,
   previousResults,
   registered,
@@ -105,7 +109,8 @@ const actionForState = ({
   currentRace: RaceWeekRace | null;
   isAdmin: boolean;
   isDoubleheader: boolean;
-  picksNotOpen: boolean;
+  release: ReturnType<typeof pickWindowReleaseState> | null;
+  pickOpenAt: string | null;
   picksLocked: boolean;
   previousResults: { message: string; raceId: number } | null;
   registered: boolean;
@@ -173,17 +178,6 @@ const actionForState = ({
     };
   }
 
-  if (picksNotOpen) {
-    return {
-      body: "Your season registration is complete. The opening-round form becomes available six days before qualifying.",
-      href: "/picks",
-      label: "View race",
-      status: "form_pending",
-      statusLabel: "Scheduled",
-      title: "Picks open soon"
-    };
-  }
-
   if (picksLocked) {
     return {
       body: windowComplete
@@ -199,15 +193,39 @@ const actionForState = ({
     };
   }
 
-  if (previousResults) {
+  if (release === "scheduled" && pickOpenAt) {
     return {
-      body: previousResults.message + " The form opens after results are published and driver groups refresh.",
+      body: scheduledPickMessage(pickOpenAt),
+      href: `/picks?race_id=${currentRace.id}`,
+      label: "View race",
+      status: "form_pending",
+      statusLabel: "Scheduled",
+      title: "Picks open Monday"
+    };
+  }
+
+  if (release === "waiting_qualifying") {
+    return {
+      body: INDY_QUALIFYING_MESSAGE,
+      href: isAdmin
+        ? `/admin?tab=race-week&phase=preparation&result_race_id=${currentRace.id}`
+        : `/picks?race_id=${currentRace.id}`,
+      label: isAdmin ? "Import qualifying order" : "View race",
+      status: "waiting_qualifying",
+      statusLabel: INDY_QUALIFYING_LABEL,
+      title: INDY_QUALIFYING_LABEL
+    };
+  }
+
+  if (release === "waiting_results" && previousResults) {
+    return {
+      body: previousResults.message,
       href: isAdmin
         ? "/admin?tab=results&result_race_id=" + previousResults.raceId
         : "/leaderboard?tab=picks&race_id=" + previousResults.raceId,
       label: isAdmin ? "Publish results" : "View race picks",
       status: "waiting_results",
-      statusLabel: "Results Needed",
+      statusLabel: "Waiting for results",
       title: "Waiting on results"
     };
   }
@@ -250,7 +268,8 @@ export async function loadRaceWeekState({
         currentRace: null,
         isAdmin,
         isDoubleheader: false,
-        picksNotOpen: false,
+        release: null,
+        pickOpenAt: null,
         picksLocked: false,
         previousResults: null,
         registered: false,
@@ -287,10 +306,7 @@ export async function loadRaceWeekState({
 
   const seasonRaces = raceRows ?? [];
   const races = nextPickWindow(seasonRaces, now);
-  const pickOpenAt = pickWindowOpensAt(seasonRaces, races);
-  const picksNotOpen = Boolean(
-    pickOpenAt && Date.parse(pickOpenAt) > now.getTime()
-  );
+  const pickOpenAt = pickWindowOpensAt(races);
   const { data: pickRows, error: picksError } = races.length > 0
     ? await supabase
         .from("picks")
@@ -327,6 +343,21 @@ export async function loadRaceWeekState({
       }
     : null;
   const registered = isRegisteredForSeason(participation);
+  let awaitingIndyQualifying = false;
+  if (registered && !picksLocked && !previousResults && currentRace?.pick_format === "indy_500" &&
+      pickOpenAt && now.getTime() >= Date.parse(pickOpenAt)) {
+    const { data, error } = await supabase.from("race_driver_groups")
+      .select("group_number,qualifying_position")
+      .eq("race_id", currentRace.id);
+    if (error) throw new Error(`Failed checking Indy 500 qualifying: ${error.message}`);
+    awaitingIndyQualifying = !hasCompleteIndyQualifyingField(data ?? []);
+  }
+  const release = pickOpenAt ? pickWindowReleaseState({
+    opensAt: pickOpenAt,
+    now: now.getTime(),
+    previousResultsPublished: !previousResults,
+    awaitingIndyQualifying
+  }) : null;
 
   let adminReadiness: RaceWeekAdminReadiness | null = null;
   if (isAdmin && currentRace) {
@@ -365,7 +396,8 @@ export async function loadRaceWeekState({
       currentRace,
       isAdmin,
       isDoubleheader,
-      picksNotOpen,
+      release,
+      pickOpenAt,
       picksLocked,
       previousResults,
       registered,

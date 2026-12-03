@@ -15,6 +15,9 @@ season standings, league rules, feedback, and admin operations.
 
 ## Core Concepts
 
+- Picks open automatically at midnight Indianapolis time on Monday of race week, once every
+  race in the previous pick window has published results. The opener has no previous-results
+  requirement. Both races of a shared doubleheader use the week of the earlier race.
 - Participants submit one driver from each of six groups before qualifying starts.
 - Driver groups are based on active driver championship standings.
 - Indianapolis 500 races are the exception: participants pick after qualifying order is uploaded,
@@ -137,7 +140,7 @@ npm run e2e:smoke
 The smoke suite is anonymous and read-only. The CI workflow skips protected previews; production checks
 need no automation secret or database credentials. See [Production smoke checks](docs/PRODUCTION_SMOKE.md).
 
-Run the mutating suite only against a dedicated/local Supabase project:
+For the mutating suite, apply [the test checkpoint cleanup fixture](tests/e2e/fixtures/cleanup-test-checkpoints.sql) once to the dedicated E2E database. This lets teardown remove the checkpoints generated when a test admin publishes results. Then run the suite against that project.
 
 ```bash
 export E2E_SUPABASE_URL=YOUR_TEST_PROJECT_URL
@@ -176,6 +179,9 @@ supabase/migrations/20260831_repair_timestamp_variable_collisions.sql
 supabase/migrations/20260831_retire_sms_participant_data.sql
 supabase/migrations/20260904_fix_portable_season_backups.sql
 ```
+
+Apply the later migrations in filename order through `20261201_race_week_pick_release.sql`
+before deploying the race-week opening rule.
 
 The expected production schema version is:
 

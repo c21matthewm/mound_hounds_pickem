@@ -472,6 +472,21 @@ try {
   checks++; await page.close();
 
   page = await scene("saved");
+  await page.clock.install({ time: new Date("2027-06-07T03:55:00Z") });
+  await page.evaluate(() => {
+    window.fixtureRefreshes = 0;
+    window.showRefreshScene({ pickOpenAt: "2027-06-07T04:00:00Z" });
+  });
+  await page.getByText("Schedule refresh fixture", { exact: true }).waitFor();
+  await page.clock.fastForward(299_000);
+  assert.equal(await page.evaluate(() => window.fixtureRefreshes), 0, "Scheduled forms wait for Indianapolis midnight");
+  await page.clock.fastForward(3_000);
+  await page.waitForFunction(() => window.fixtureRefreshes === 1);
+  await page.clock.fastForward(60_000);
+  assert.equal(await page.evaluate(() => window.fixtureRefreshes), 1, "The release boundary triggers one refresh");
+  checks++; await page.close();
+
+  page = await scene("saved");
   await page.clock.install();
   await page.evaluate(() => { window.fixtureRefreshes = 0; window.showRefreshScene({ pollWhileBlocked: true }); });
   await page.getByText("Waiting for results", { exact: true }).waitFor();

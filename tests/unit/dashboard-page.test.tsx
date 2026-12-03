@@ -6,7 +6,7 @@ import type { RaceWeekRace, RaceWeekState, RaceWeekStatus } from "@/lib/race-wee
 const mocks = vi.hoisted(() => ({ user: vi.fn(), raceWeek: vi.fn() }));
 vi.mock("@/lib/authenticated-user", () => ({ requireAppUser: mocks.user }));
 vi.mock("@/lib/race-week", () => ({ loadRaceWeekState: mocks.raceWeek }));
-vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard", useRouter: () => ({ refresh: vi.fn() }) }));
 
 const races: RaceWeekRace[] = [1, 2].map((id) => ({
   field_frozen_at: null,
@@ -51,7 +51,7 @@ beforeEach(() => {
 describe("dashboard doubleheader form badges", () => {
   it.each([
     ["form_pending", "Scheduled", 0, ["Scheduled", "Scheduled"]],
-    ["waiting_results", "Results Needed", 0, ["Results Needed", "Results Needed"]],
+    ["waiting_results", "Waiting for results", 0, ["Waiting for results", "Waiting for results"]],
     ["registration_required", "Registration Needed", 0, ["Registration Needed", "Registration Needed"]],
     ["form_open", "0/2 Saved", 0, ["Open", "Open"]],
     ["form_open", "1/2 Saved", 1, ["Saved", "Open"]],

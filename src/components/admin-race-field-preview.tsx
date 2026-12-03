@@ -6,9 +6,9 @@ type Props = { race: RaceRow; drivers: DriverRow[]; snapshot: RaceDriverGroupRow
 export function AdminRaceFieldPreview({ race, drivers, snapshot }: Props) {
   const frozen = Boolean(race.field_frozen_at);
   const driverById = new Map(drivers.map(driver => [driver.id, driver]));
-  const rows = frozen
+  const rows = frozen || race.pick_format === "indy_500"
     ? snapshot.filter(row => row.race_id === race.id)
-    : race.pick_format === "indy_500" ? [] : drivers.filter(driver => driver.is_active).map(driver => ({
+    : drivers.filter(driver => driver.is_active).map(driver => ({
       driver_id: driver.id, group_number: driver.group_number, qualifying_position: null
     }));
 
@@ -20,7 +20,7 @@ export function AdminRaceFieldPreview({ race, drivers, snapshot }: Props) {
   return <details className="mt-4 rounded-lg border border-slate-200">
     <summary className="cursor-pointer p-3 text-sm font-semibold">{frozen ? "View saved pick field" : "Preview current pick field"} · {rows.length} drivers</summary>
     <div className="border-t border-slate-200 p-3">
-      <p className="mb-3 text-xs text-slate-600">{frozen ? "These saved group assignments are used for this race, including drivers who have since left the active roster." : "This is the current roster. The field is saved only when this window freezes."}</p>
+      <p className="mb-3 text-xs text-slate-600">{frozen ? "These saved group assignments are used for this race, including drivers who have since left the active roster." : race.pick_format === "indy_500" ? "These groups follow the imported Indianapolis 500 qualifying order." : "This is the current roster. The field is saved only when this window freezes."}</p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {groupNumbersForPickFormat(race.pick_format).map(group => <section key={group} className="min-w-0 rounded-md bg-slate-50 p-3">
           <h4 className="text-sm font-semibold">Group {group}</h4>

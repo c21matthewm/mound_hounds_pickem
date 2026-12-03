@@ -5,8 +5,8 @@ import {
   buildPickReminderMessage,
   type PickReminderRace
 } from "@/lib/pick-reminder-message";
-import { pickWindowDisplayName, racesInPickWindow } from "@/lib/pick-windows";
-import { pickLockAtForRace } from "@/lib/race-format";
+import { nextPickWindow, pickWindowDisplayName, pickWindowOpensAt, pickWindowReleaseState } from "@/lib/pick-windows";
+import { hasCompleteIndyQualifyingField, pickLockAtForRace } from "@/lib/race-format";
 import { getPreviousRaceResultsGate } from "@/lib/pickem-results-gate";
 import {
   REMINDER_BATCH_SIZE,
@@ -63,7 +63,9 @@ type PickReminderSummary = {
   reason:
     | "delivery_disabled"
     | "no_upcoming_race"
+    | "waiting_race_week"
     | "waiting_previous_results"
+    | "waiting_qualifying"
     | "no_window_due"
     | "no_missing_participants"
     | "delivery_batch_processed";
@@ -337,56 +339,57 @@ export async function sendDuePickReminders(): Promise<PickReminderSummary> {
   const siteUrl = canonicalSiteOrigin();
 
   const activeSeason = await loadActiveLeagueSeason(supabase);
-  const { data: upcomingRaces, error: raceError } = activeSeason
+  const { data: seasonRaces, error: raceError } = activeSeason
     ? await supabase
         .from("races")
         .select(
-          "id,race_name,pick_format,pick_window_key,qualifying_start_at,race_date,season_id,round_number"
+          "id,race_name,pick_format,pick_window_key,qualifying_start_at,race_date,season_id,round_number,results_status"
         )
         .eq("is_archived", false)
         .eq("season_id", activeSeason.id)
-        .gt("race_date", now.toISOString())
         .order("round_number", { ascending: true })
-        .limit(20)
+        .returns<Array<PickReminderRace & {results_status: "draft" | "published"}>>()
     : { data: [], error: null };
 
   if (raceError) {
-    throw new Error(`Failed loading upcoming race for reminders: ${raceError.message}`);
+    throw new Error(`Failed loading the race calendar for reminders: ${raceError.message}`);
   }
 
-  const upcomingRace =
-    ((upcomingRaces ?? []) as UpcomingRace[])
-      .filter((race) => Date.parse(pickLockAtForRace(race)) > now.getTime())
-      .sort(
-        (a, b) =>
-          Date.parse(pickLockAtForRace(a)) - Date.parse(pickLockAtForRace(b))
-      )[0] ?? null;
-  const upcomingRaceWindow = upcomingRace
-    ? racesInPickWindow((upcomingRaces ?? []) as UpcomingRace[], upcomingRace)
-    : [];
-  const upcomingRaceName = upcomingRace
-    ? pickWindowDisplayName(upcomingRaceWindow, upcomingRace.race_name)
-    : null;
-
+  const upcomingRaceWindow = nextPickWindow(seasonRaces ?? [], now);
+  const upcomingRace = upcomingRaceWindow[0];
   if (!upcomingRace) {
     return emptySummary("no_upcoming_race");
   }
-
-  // upcomingRaces contains future races only. Let the gate load the complete
-  // season so unpublished earlier windows continue to suppress reminders.
-  const previousResultsGate = await getPreviousRaceResultsGate(supabase, upcomingRace);
-  if (previousResultsGate.status === "blocked") {
-    return emptySummary(
-      "waiting_previous_results",
-      upcomingRace.id,
-      upcomingRaceName
-    );
-  }
-
+  const upcomingRaceName = pickWindowDisplayName(upcomingRaceWindow, upcomingRace.race_name);
   const msUntilDeadline = Date.parse(pickLockAtForRace(upcomingRace)) - now.getTime();
   const reminderWindow = getReminderWindow(msUntilDeadline);
   if (!reminderWindow) {
     return emptySummary("no_window_due", upcomingRace.id, upcomingRaceName);
+  }
+
+  const opensAt = pickWindowOpensAt(upcomingRaceWindow);
+  if (!opensAt) throw new Error("Unable to determine when race-week picks open.");
+  const previousResults = await getPreviousRaceResultsGate(supabase, upcomingRace, {
+    seasonRaces: seasonRaces ?? []
+  });
+  let awaitingIndyQualifying = false;
+  if (upcomingRace.pick_format === "indy_500") {
+    const { data, error } = await supabase.from("race_driver_groups")
+      .select("qualifying_position,group_number")
+      .eq("race_id", upcomingRace.id);
+    if (error) throw new Error(`Failed checking the qualifying field: ${error.message}`);
+    awaitingIndyQualifying = !hasCompleteIndyQualifyingField(data ?? []);
+  }
+  const release = pickWindowReleaseState({
+    opensAt, now: now.getTime(), previousResultsPublished: previousResults.status === "ready", awaitingIndyQualifying
+  });
+  if (release !== "open") {
+    const reasons = {
+      scheduled: "waiting_race_week",
+      waiting_results: "waiting_previous_results",
+      waiting_qualifying: "waiting_qualifying"
+    } as const;
+    return emptySummary(reasons[release], upcomingRace.id, upcomingRaceName);
   }
 
   const { error: fieldFreezeError } = await supabase.rpc(

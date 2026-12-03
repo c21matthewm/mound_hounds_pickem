@@ -447,10 +447,16 @@ supabase/migrations/20260831_retire_sms_participant_data.sql
 ```
 
 Apply it after the reminder migrations. It lets an admin activate a prepared season before adding
-its schedule, and it keeps the first pick window closed until six days before qualifying. Once the
-first race field freezes, a later qualifying delay cannot re-close that already-open form. Later
-rounds remain gated by publication of the previous pick window's results. The interim schema
+its schedule. The December 2026 race-week release migration below supersedes the original
+opening-round timing rule. The interim schema
 version is `20260831_email_only_notifications_v1`; continue with the recovery migration below.
+
+Race-week pick release (December 2026):
+
+Apply `supabase/migrations/20261201_race_week_pick_release.sql` after the November 2026
+migrations and before deploying the matching app. Picks open automatically once Monday of the
+upcoming race week arrives in Indianapolis and every result in the previous window is published.
+Indy 500 picks also require the complete qualifying order.
 
 Latest portable-backup migration:
 
@@ -487,8 +493,8 @@ Use this order after the final race each year:
 5. Activate the new season in **Admin -> Races**. Activation requires both the private invite code
    and opening roster. Current driver points reset to zero and the prior
    finishing order remains the opening seed.
-6. Add the new season rules and race schedule when they are ready. The opening-round form becomes
-   available six days before qualifying; no schedule is required just to open registration.
+6. Add the new season rules and race schedule when they are ready. Standard opening-round picks
+   become available at midnight Indianapolis time on Monday of race week.
 7. Returning participants sign in with their existing email/password and confirm their own
    registration for the new year. No admin approval and no new account are required.
 8. Review the registered field in **Admin -> Participants**. Admin edits are for corrections only.

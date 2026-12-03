@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RaceScheduleRefresh } from "@/components/race-schedule-refresh";
 import { RaceWeekSummary } from "@/components/race-week-summary";
 import { AuthenticatedPageShell } from "@/components/authenticated-page-shell";
 import {
@@ -27,7 +28,7 @@ const statusTone = (status: RaceWeekStatus): StatusTone => {
   if (status === "picks_saved" || status === "season_complete") {
     return "success";
   }
-  if (status === "waiting_results" || status === "registration_required") {
+  if (status === "waiting_results" || status === "waiting_qualifying" || status === "registration_required") {
     return "warning";
   }
   return "neutral";
@@ -52,9 +53,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
       ? activeSeason.seasonYear + " · " + pickWindowRoundLabel(raceWeek.races) + " · Doubleheader"
       : raceContextLabel({ roundNumber: currentRace.round_number, seasonYear: activeSeason.seasonYear })
     : undefined;
-  const timing = action.status === "form_pending" && raceWeek.pickOpenAt
-    ? { label: "Picks open", dateTime: raceWeek.pickOpenAt }
-    : (action.status === "form_open" || action.status === "picks_saved" || action.status === "locked") && raceWeek.pickLockAt
+  const timing = (action.status === "form_open" || action.status === "picks_saved" || action.status === "locked") && raceWeek.pickLockAt
       ? { label: action.status === "picks_saved" ? "Editable until" : "Pick deadline", dateTime: raceWeek.pickLockAt }
       : undefined;
 
@@ -68,6 +67,14 @@ export default async function DashboardPage({ searchParams }: PageProps) {
       maxWidth="max-w-5xl"
       title="Dashboard"
     >
+      {currentRace && raceWeek.pickLockAt && ["form_pending", "waiting_results", "waiting_qualifying"].includes(action.status) ? (
+        <RaceScheduleRefresh
+          pickLockAt={raceWeek.pickLockAt}
+          pickOpenAt={action.status === "form_pending" ? raceWeek.pickOpenAt ?? undefined : undefined}
+          pollWhileBlocked={action.status !== "form_pending"}
+          raceStartAt={currentRace.race_date}
+        />
+      ) : null}
       {message ? (
         <CompactNotice className="mt-5" tone="success">
           {message}

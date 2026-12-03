@@ -2,6 +2,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Dialog, type Page } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
+import { openRaceStart } from "./helpers/open-race-start";
 import { trackClientIssues } from "./helpers/monitoring";
 import {
   cleanupPlaywrightArtifacts,
@@ -179,6 +180,14 @@ const getRaceByName = async (raceName: string): Promise<RaceSeed> => {
   return data as RaceSeed;
 };
 
+async function setRaceTimes(raceId: number, qualifying: Date, start: Date) {
+  const { error } = await supabase.from("races").update({
+    qualifying_start_at: qualifying.toISOString(),
+    race_date: start.toISOString()
+  }).eq("id", raceId);
+  if (error) throw new Error(`Failed advancing the test schedule: ${error.message}`);
+}
+
 const submitPicks = async (
   page: Page,
   raceName: string,
@@ -186,11 +195,11 @@ const submitPicks = async (
   averageSpeed: number
 ) => {
   await page.goto("/picks");
-  await expect(page.locator("main")).toContainText(raceName);
+  await expect(page.getByRole("main", { name: "", exact: true })).toContainText(raceName);
   await page.locator('input[name="average_speed"]').fill(averageSpeed.toString());
 
   for (const group of [1, 2, 3, 4, 5, 6] as const) {
-    await page.locator(`input[name="driver_group${group}_id"][value="${selection[group]}"]`).check();
+    await page.locator(`input[name="driver_group${group}_id"][value="${selection[group]}"]`).locator("xpath=ancestor::label").click();
   }
 
   await page.getByRole("button", { name: "Save Pick'em Form" }).click();
@@ -200,9 +209,9 @@ const submitPicks = async (
 
 const verifyUnsavedPickGuard = async (page: Page, raceName: string, groupOneDriverId: number) => {
   await page.goto("/picks");
-  await expect(page.locator("main")).toContainText(raceName);
+  await expect(page.getByRole("main", { name: "", exact: true })).toContainText(raceName);
   await page.locator('input[name="average_speed"]').fill("177.001");
-  await page.locator(`input[name="driver_group1_id"][value="${groupOneDriverId}"]`).check();
+  await page.locator(`input[name="driver_group1_id"][value="${groupOneDriverId}"]`).locator("xpath=ancestor::label").click();
 
   const dashboardLink = page.getByRole("link", { name: "Dashboard" }).first();
 
@@ -221,7 +230,6 @@ const verifyUnsavedPickGuard = async (page: Page, raceName: string, groupOneDriv
 
 test.describe.serial("Full App Flow", () => {
   const clientIssues: string[] = [];
-  const findings: string[] = [];
 
   let adminUser: SeedUser;
   let participant1: SeedUser;
@@ -241,6 +249,10 @@ test.describe.serial("Full App Flow", () => {
       browserName !== "chromium" || isMobile,
       "Heavy mutation flow is limited to desktop Chromium. Cross-browser/mobile smoke is covered separately."
     );
+
+    const now = new Date();
+    const raceAStart = openRaceStart(now, 270);
+    const raceAQualifying = new Date(Math.min(now.getTime() + 90 * 60_000, raceAStart.getTime() - 60_000));
 
     adminUser = await createSeedUser("Admin", "admin");
     participant1 = await createSeedUser("Participant1", "participant");
@@ -318,17 +330,12 @@ test.describe.serial("Full App Flow", () => {
     await adminPage.goto("/season-registration");
     await expect(adminPage).toHaveURL(/\/dashboard/);
     await adminPage.goto("/admin?tab=races");
-    await expect(adminPage.locator("main")).toContainText("Admin Dashboard");
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText("Admin Dashboard");
 
     const addRaceForm = adminPage
       .locator("form")
       .filter({ has: adminPage.getByRole("button", { name: "Add race" }) })
       .first();
-
-    const now = new Date();
-    // Keep race A as the nearest future race so the Pick'em page deterministically targets it.
-    const raceAQualifying = new Date(now.getTime() + 90 * 60 * 1000);
-    const raceAStart = new Date(raceAQualifying.getTime() + 3 * 60 * 60 * 1000);
 
     await addRaceForm.locator('input[name="race_name"]').fill(raceAName);
     await addRaceForm.locator('input[name="round_number"]').fill("90");
@@ -337,8 +344,8 @@ test.describe.serial("Full App Flow", () => {
     await addRaceForm.locator('input[name="payout"]').fill("150");
     await addRaceForm.locator('input[name="title_image_file"]').setInputFiles(fixtureImage);
     await addRaceForm.getByRole("button", { name: "Add race" }).click();
-    await expect(adminPage.locator("main")).toContainText("Race added.");
-    await expect(adminPage.locator("main")).toContainText(raceAName);
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText("Race added.");
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText(raceAName);
 
     const raceA = await getRaceByName(raceAName);
     expect(raceA.title_image_url, "Race title image URL should be saved after upload.").toBeTruthy();
@@ -364,7 +371,7 @@ test.describe.serial("Full App Flow", () => {
       .filter({ has: adminPage.getByRole("button", { name: "Add race" }) })
       .first();
 
-    const raceBQualifying = new Date(now.getTime() + 5 * 24 * 60 * 60 * 1000);
+    const raceBQualifying = new Date(now.getTime() + 8 * 24 * 60 * 60 * 1000);
     const raceBStart = new Date(raceBQualifying.getTime() + 2 * 60 * 60 * 1000);
     await addRaceFormSecond.locator('input[name="race_name"]').fill(raceBName);
     await addRaceFormSecond.locator('input[name="round_number"]').fill("91");
@@ -373,10 +380,10 @@ test.describe.serial("Full App Flow", () => {
     await addRaceFormSecond.locator('input[name="payout"]').fill("95");
     await addRaceFormSecond.locator('input[name="title_image_file"]').setInputFiles([]);
     await addRaceFormSecond.getByRole("button", { name: "Add race" }).click();
-    await expect(adminPage.locator("main")).toContainText("Race added.");
-    await expect(adminPage.locator("main")).toContainText(raceBName);
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText("Race added.");
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText(raceBName);
 
-    await getRaceByName(raceBName);
+    const raceB = await getRaceByName(raceBName);
 
     const p1Context = await browser.newContext();
     const p1Page = await p1Context.newPage();
@@ -421,28 +428,37 @@ test.describe.serial("Full App Flow", () => {
     }
     expect(latestP1Pick.driver_group1_id).toBe(pickB[1]);
 
-    const raceAEditDetails = adminPage.locator("details").filter({ hasText: raceAName }).first();
-    await raceAEditDetails.locator("summary").click();
-    const raceAEditForm = adminPage.getByTestId(`admin-race-edit-form-${raceA.id}`);
+    // Advance the fixture past qualifying while the race itself is still upcoming.
     const lockQualifying = new Date(Date.now() - 3 * 60 * 60 * 1000);
-    // Standard picks lock at qualifying while the race itself remains upcoming.
-    const lockRaceStart = new Date(Date.now() + 60 * 60 * 1000);
-    await raceAEditForm.locator('input[name="qualifying_start_at"]').fill(toLocalInput(lockQualifying));
-    await raceAEditForm.locator('input[name="race_date"]').fill(toLocalInput(lockRaceStart));
-    await raceAEditForm.getByRole("button", { name: "Save" }).click();
-    await expect(adminPage.locator("main")).toContainText("Race updated.");
+    await setRaceTimes(raceA.id, lockQualifying, raceAStart);
 
     await p1Page.goto("/picks");
-    await expect(p1Page.locator("main")).toContainText(raceAName);
-    await expect(p1Page.locator("main")).toContainText("Status: Locked");
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText(raceAName);
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText("Status: Locked");
     await expect(p1Page.getByRole("heading", { name: "Picks saved and locked" })).toBeVisible();
     await expect(p1Page.getByRole("list", { name: "Saved drivers" })).toBeVisible();
     await expect(p1Page.getByRole("link", { name: "View Picks by Race" })).toHaveAttribute("href", "/leaderboard?tab=picks&race_id=" + raceA.id);
     await expect(p1Page.locator('input[name="average_speed"]')).toHaveCount(0);
 
     await p1Page.goto(`/leaderboard?tab=picks&race_id=${raceA.id}`);
-    await expect(p1Page.locator("main")).toContainText(raceAName);
-    await expect(p1Page.locator("tbody tr").filter({ hasText: participant1.teamName }).first()).toContainText("-");
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText(raceAName);
+    await expect(p1Page.locator("tbody tr").filter({ hasText: participant1.teamName }).first().getByRole("cell").nth(2)).toHaveText("-");
+
+    await setRaceTimes(raceA.id, lockQualifying, new Date(Date.now() - 60_000));
+    const checkRelease = async (dashboardStatus: string, formStatus: string, open: boolean) => {
+      await p1Page.goto("/dashboard");
+      await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText(dashboardStatus);
+      await p1Page.goto(`/picks?race_id=${raceB.id}`);
+      const form = p1Page.getByRole("main", { name: "", exact: true });
+      await expect(form).toContainText(raceBName);
+      await expect(form).toContainText(formStatus);
+      await expect(form.locator('input[name="average_speed"]')).toHaveCount(open ? 1 : 0);
+    };
+    await checkRelease("Status: Scheduled", "Status: Scheduled", false);
+    const currentWeekStart = openRaceStart(now, 120);
+    const currentWeekQualifying = new Date(currentWeekStart.getTime() - 60_000);
+    await setRaceTimes(raceB.id, currentWeekQualifying, currentWeekStart);
+    await checkRelease("Status: Waiting for results", "Status: Waiting for results", false);
 
     const isolatedRaceDrivers = Array.from(driverCoverage.byGroup.values()).flat();
     const zeroPointNonstarter = driverCoverage.byGroup.get(6)![1];
@@ -490,7 +506,7 @@ test.describe.serial("Full App Flow", () => {
     await expect(resultsImportForm).toContainText(`Publish Preview: ${raceAName}`);
     await expect(resultsImportForm).toContainText("Standard format: 6 championship-standing groups.");
     await expect(resultsImportForm).toContainText("6 groups");
-    await expect(resultsImportForm).toContainText("Matched Drivers");
+    await expect(resultsImportForm).toContainText("Official / Pickable");
     await expect(resultsImportForm).toContainText("Unmatched Rows");
     await expect(resultsImportForm).toContainText("Winner Avg Speed");
     await expect(resultsImportForm).toContainText("Highest Possible");
@@ -505,6 +521,10 @@ test.describe.serial("Full App Flow", () => {
       `Published ${isolatedRaceDrivers.length} complete result row(s)`
     );
 
+    await checkRelease("Status: Form Open", "Status: Open", true);
+    await setRaceTimes(raceB.id, raceBQualifying, raceBStart);
+    await checkRelease("Status: Scheduled", "Status: Scheduled", false);
+
     await p1Page.goto("/leaderboard");
 
     const standingsTable = p1Page.getByTestId("standings-table");
@@ -518,11 +538,11 @@ test.describe.serial("Full App Flow", () => {
     await expect(standingsTotalSort).toContainText("↑");
 
     await p1Page.goto("/leaderboard?tab=analytics");
-    await expect(p1Page.locator("main")).toContainText(participant1.teamName);
-    await expect(p1Page.locator("main")).toContainText("Personal Analytics");
-    await expect(p1Page.locator("main")).toContainText("Race Log");
-    await expect(p1Page.locator("main")).toContainText("Tiebreak Read");
-    await expect(p1Page.locator("main")).toContainText(raceAName);
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText(participant1.teamName);
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText("Personal Analytics");
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText("Recent results");
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText("Tiebreak Read");
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).toContainText(raceAName);
 
     const { count: raceResultCount, error: raceResultCountError } = await supabase
       .from("results")
@@ -531,11 +551,7 @@ test.describe.serial("Full App Flow", () => {
     if (raceResultCountError) {
       throw new Error(`Failed counting race results: ${raceResultCountError.message}`);
     }
-    if ((raceResultCount ?? 0) !== isolatedRaceDrivers.length) {
-      findings.push(
-        `Results entry count was ${raceResultCount ?? 0} for race "${raceAName}" after publication (expected ${isolatedRaceDrivers.length}).`
-      );
-    }
+    expect(raceResultCount).toBe(isolatedRaceDrivers.length);
 
     const { data: nonstarterResult, error: nonstarterResultError } = await supabase
       .from("results")
@@ -552,7 +568,8 @@ test.describe.serial("Full App Flow", () => {
 
     await p1Page.goto(`/leaderboard?tab=picks&race_id=${raceA.id}`);
     const p1Row = p1Page.locator("tbody tr").filter({ hasText: participant1.teamName }).first();
-    await expect(p1Row).not.toContainText("-");
+    const expectedScore = Object.values(pickB).reduce((sum, id) => sum + pointsByDriverId.get(id)!, 0);
+    await expect(p1Row.getByRole("cell").nth(2)).toHaveText(String(expectedScore));
 
     await expect(
       p1Page.locator("tbody tr").filter({ hasText: participant2.teamName }).first()
@@ -571,28 +588,23 @@ test.describe.serial("Full App Flow", () => {
       .locator('textarea[name="details"]')
       .fill(`${TEST_PREFIX} Feedback smoke check: form submission from automated e2e test.`);
     await p2Page.getByRole("button", { name: "Submit feedback" }).click();
-    await expect(p2Page.locator("main")).toContainText(
+    await expect(p2Page.getByRole("main", { name: "", exact: true })).toContainText(
       "Thanks for the feedback. Your submission was recorded."
     );
 
     await adminPage.goto("/admin?tab=feedback");
-    await expect(adminPage.locator("main")).toContainText(participant2.teamName);
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText(participant2.teamName);
 
     await adminPage.goto("/admin?tab=races");
-    const raceADetailsForArchive = adminPage.locator("details").filter({ hasText: raceAName }).first();
-    await raceADetailsForArchive.locator("summary").click();
+    const raceADetailsForArchive = adminPage.locator("details").filter({ has: adminPage.getByTestId(`admin-race-archive-toggle-${raceA.id}`) }).last();
+    await raceADetailsForArchive.locator(":scope > summary").click();
     adminPage.once("dialog", (dialog) => dialog.accept());
     await raceADetailsForArchive.getByRole("button", { name: "Archive race" }).click();
-    await expect(adminPage.locator("main")).toContainText("Race archived.");
+    await expect(adminPage.getByRole("main", { name: "", exact: true })).toContainText("Race archived.");
 
     await p1Page.goto("/picks");
-    await expect(p1Page.locator("main")).not.toContainText(raceAName);
-    const displayedRaceTitle = (await p1Page.locator("h2").first().textContent())?.trim() ?? "";
-    if (displayedRaceTitle && displayedRaceTitle !== raceBName) {
-      findings.push(
-        `After archiving race A, picks page advanced to "${displayedRaceTitle}" instead of this test's race B "${raceBName}" (likely due existing future races in shared data).`
-      );
-    }
+    await expect(p1Page.getByRole("main", { name: "", exact: true })).not.toContainText(raceAName);
+    await expect(p1Page.getByRole("heading", { name: raceBName })).toBeVisible();
 
     await adminContext.close();
     await p1Context.close();
@@ -608,16 +620,6 @@ test.describe.serial("Full App Flow", () => {
       }
     }
     console.log("CLIENT_SIDE_ISSUES_END");
-
-    console.log("TEST_FINDINGS_START");
-    if (findings.length === 0) {
-      console.log("none");
-    } else {
-      for (const finding of findings) {
-        console.log(finding);
-      }
-    }
-    console.log("TEST_FINDINGS_END");
 
     expect(clientIssues).toEqual([]);
   });
