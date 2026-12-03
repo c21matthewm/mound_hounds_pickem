@@ -111,10 +111,14 @@ describe("application error safety", () => {
     ).toBe("Picks are unavailable until Music City Grand Prix results are published.");
     expect(
       participantSafeErrorMessage(
-        "The opening race pick form opens six days before qualifying.",
+        "Picks open Monday of race week.",
         "Try again."
       )
-    ).toBe("The opening race pick form opens six days before qualifying.");
+    ).toBe("Picks open Monday of race week.");
+    expect(participantSafeErrorMessage("Picks are unavailable until results are published for: Race A, Race B.", "Try again."))
+      .toBe("Waiting for results from Race A, Race B.");
+    expect(participantSafeErrorMessage("Import the complete 33-driver qualifying order before opening Indianapolis 500 picks.", "Try again."))
+      .toBe("Waiting for Indy 500 qualifying.");
     expect(participantSafeErrorMessage("database password=secret", "Try again.")).toBe(
       "Try again."
     );

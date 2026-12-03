@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 type RaceScheduleRefreshProps = {
   lockedDraftKey?: string;
   pickLockAt: string;
+  pickOpenAt?: string;
   pollWhileBlocked?: boolean;
   raceId?: number;
   raceStartAt: string;
@@ -19,6 +20,7 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 export function RaceScheduleRefresh({
   lockedDraftKey,
   pickLockAt,
+  pickOpenAt,
   pollWhileBlocked = false,
   raceId,
   raceStartAt
@@ -42,16 +44,19 @@ export function RaceScheduleRefresh({
     const raceStartMs = Date.parse(raceStartAt);
     const deadlineCheckAt = lockMs + DEADLINE_BUFFER_MS;
     let deadlineChecked = false;
+    let openingCheckAt = pickOpenAt ? Date.parse(pickOpenAt) + DEADLINE_BUFFER_MS : Infinity;
 
     const canRefresh = () => document.visibilityState === "visible" && navigator.onLine !== false;
 
     const refresh = () => {
       const now = Date.now();
       const checkingDeadline = !lockedDraftKey && !deadlineChecked && now >= deadlineCheckAt;
-      if (!canRefresh() || (!checkingDeadline && now - lastRefreshAt.current < MIN_REFRESH_GAP_MS)) {
+      const checkingOpening = now >= openingCheckAt;
+      if (!canRefresh() || (!checkingDeadline && !checkingOpening && now - lastRefreshAt.current < MIN_REFRESH_GAP_MS)) {
         return;
       }
       if (checkingDeadline) deadlineChecked = true;
+      if (checkingOpening) openingCheckAt = Infinity;
       lastRefreshAt.current = now;
 
       if (raceId !== undefined && lockMs === raceStartMs && now >= raceStartMs) {
@@ -74,9 +79,7 @@ export function RaceScheduleRefresh({
       }
 
       const now = Date.now();
-      const nextCheckAt = pollWhileBlocked
-        ? Math.min(deadlineCheckAt, now + BLOCKED_REFRESH_MS)
-        : deadlineCheckAt;
+      const nextCheckAt = Math.min(deadlineCheckAt, openingCheckAt, pollWhileBlocked ? now + BLOCKED_REFRESH_MS : Infinity);
       timeoutId = setTimeout(() => {
         if (Date.now() >= nextCheckAt) refresh();
         scheduleRefresh();
@@ -104,7 +107,7 @@ export function RaceScheduleRefresh({
       window.removeEventListener("focus", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
-  }, [lockedDraftKey, pickLockAt, pollWhileBlocked, raceId, raceStartAt, router]);
+  }, [lockedDraftKey, pickLockAt, pickOpenAt, pollWhileBlocked, raceId, raceStartAt, router]);
 
   return null;
 }

@@ -56,10 +56,14 @@ const race = (overrides: Partial<FixtureRace> = {}): FixtureRace => ({
 const fixtureClient = (
   races: FixtureRace[],
   raceError: string | null = null,
-  savedRaceIds: number[] = []
+  savedRaceIds: number[] = [],
+  field: { group_number: number; qualifying_position: number }[] = []
 ) => {
   const picks = savedRaceIds.map((id) => ({ id, race_id: id, user_id: registered.profileId }));
   const from = vi.fn((table: string) => {
+    if (table === "race_driver_groups") {
+      return { select: () => ({ eq: async () => ({ data: field, error: null }) }) };
+    }
     if (table !== "races" && table !== "picks") {
       throw new Error(`Unexpected fixture query: ${table}`);
     }
@@ -90,13 +94,16 @@ const fixtureClient = (
 
 const load = (
   races: FixtureRace[],
-  options: { isAdmin?: boolean; participation?: SeasonParticipation | null; savedRaceIds?: number[] } = {}
+  options: {
+    isAdmin?: boolean; participation?: SeasonParticipation | null; savedRaceIds?: number[];
+    field?: { group_number: number; qualifying_position: number }[];
+  } = {}
 ) => loadRaceWeekState({
   activeSeason: season,
   isAdmin: options.isAdmin ?? false,
   now,
   participation: options.participation === undefined ? registered : options.participation,
-  supabase: fixtureClient(races, null, options.savedRaceIds).supabase,
+  supabase: fixtureClient(races, null, options.savedRaceIds, options.field).supabase,
   userId: registered.profileId
 });
 
@@ -199,6 +206,32 @@ describe("dashboard race-week lifecycle", () => {
       status: "form_open"
     });
     expect(state.currentRace?.id).toBe(17);
+  });
+
+  it("shows the upcoming race's Monday during an off-week even with prior results published", async () => {
+    const state = await load([
+      race({ round_number: 16, id: 16, pick_window_key: "prior", results_status: "published" }),
+      race({ qualifying_start_at: "2027-09-17T18:00:00Z", race_date: "2027-09-19T18:00:00Z" })
+    ]);
+    expect(state.action.status).toBe("form_pending");
+    expect(state.action.body).toContain("Monday, September 13 at midnight Indianapolis time");
+  });
+
+  it("offers Indy picks only after the complete qualifying field is posted", async () => {
+    const race500 = race({
+      pick_format: "indy_500", qualifying_start_at: "2027-08-29T18:00:00Z",
+      race_date: "2027-09-12T18:00:00Z"
+    });
+    const field = Array.from({ length: 33 }, (_, i) => ({
+      group_number: Math.min(8, Math.floor(i / 4) + 1), qualifying_position: i + 1
+    }));
+    for (const incomplete of [[], field.slice(0, 32), field.map(row => ({ ...row, qualifying_position: 1 }))]) {
+      const state = await load([race500], { field: incomplete });
+      expect(state.action.status).toBe("waiting_qualifying");
+      expect(state.action.statusLabel).toBe("Waiting for Indy 500 qualifying");
+    }
+    const released = await load([race500], { field });
+    expect(released.action.status).toBe("form_open");
   });
 
   it("links to the unpublished race of the previous doubleheader", async () => {

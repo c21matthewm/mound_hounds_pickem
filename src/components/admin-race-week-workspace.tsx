@@ -11,11 +11,11 @@ import { AdminNavigationForm } from "@/components/admin-navigation-form";
 import { AdminRaceFieldPreview } from "@/components/admin-race-field-preview";
 import { freezeRaceFieldAction } from "@/app/admin/race-week-actions";
 import { RACE_WEEK_PHASES, raceFieldFreezeState, type RaceWeekPhase } from "@/lib/admin-race-week";
-import { pickLockAtForRace } from "@/lib/race-format";
+import { hasCompleteIndyQualifyingField, pickLockAtForRace } from "@/lib/race-format";
 const labels: Record<RaceWeekPhase, string> = {preparation: "Preparation & deadline", picks: "Picks & reminders", results: "Results & audit", winner: "Winner finalization"};
 type Props = {drivers: DriverRow[]; snapshot: RaceDriverGroupRow[]; currentTime: number; race: RaceRow|null; races: RaceRow[]; phase: RaceWeekPhase; children?: ReactNode; participants: WinnerProfileRow[]; teamNameByProfileId: Map<string,string>};
 export function AdminRaceWeekWorkspace({drivers, snapshot, currentTime, race, races, phase, children, participants, teamNameByProfileId}: Props) {
-  const fieldState = race ? raceFieldFreezeState(race, races, currentTime) : null;
+  const fieldState = race ? raceFieldFreezeState(race, races, currentTime, race.pick_format === "indy_500" && !hasCompleteIndyQualifyingField(snapshot.filter(row => row.race_id === race.id))) : null;
   return <section className="mt-6 min-w-0">
     <AdminWorkspaceHeader title="Race Week" description="Prepare the field, monitor picks, publish results, and confirm the fantasy winner." />
     {!race ? <EmptyState title="No races scheduled" description="Prepare the season and add the race calendar to start weekly operations." action={<Link className={actionControlClassName("primary")} href="/admin?tab=seasons">Open Seasons & League</Link>} /> : <>
@@ -29,7 +29,7 @@ export function AdminRaceWeekWorkspace({drivers, snapshot, currentTime, race, ra
       <nav aria-label="Race week stages" className="mt-5"><ol className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">{RACE_WEEK_PHASES.map((stage, index) => <li key={stage}><Link aria-current={phase === stage ? "step" : undefined} className={`flex h-full items-center gap-2 rounded-lg border px-3 py-3 text-sm font-semibold ${phase === stage ? "border-cyan-700 bg-cyan-50 text-cyan-950" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`} href={`/admin?tab=race-week&result_race_id=${race.id}&phase=${stage}`}><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-current text-xs">{index+1}</span>{labels[stage]}</Link></li>)}</ol></nav>
       <div className="mt-5 min-w-0 rounded-lg border border-slate-200 bg-white p-4 sm:p-6"><h2 className="text-lg font-semibold">{labels[phase]}</h2>
         {phase === "preparation" ? <>
-          <p className="mt-2 text-sm text-slate-600">{race.field_frozen_at ? `Field frozen ${formatDateTime(race.field_frozen_at)}. Picks use this saved field even when the driver standings change.` : "The field freezes when this pick window opens through the pick form or reminder workflow. Confirm the roster and prior results first."}</p>
+          <p className="mt-2 text-sm text-slate-600">{race.field_frozen_at ? `Field frozen ${formatDateTime(race.field_frozen_at)}. Picks use this saved field even when the driver standings change.` : "Picks open automatically from race-week Monday once the previous results are published and any Indy qualifying order is complete. The first pick save or reminder freezes the field."}</p>
           <Link className="mt-3 inline-block text-sm font-semibold text-cyan-800 underline" href="/admin?tab=drivers">Review drivers and groups</Link>
           <form action={freezeRaceFieldAction} className="mt-4 grid gap-3 rounded-lg border border-slate-200 p-4">
             <h3 className="font-semibold">Save the pick field</h3>

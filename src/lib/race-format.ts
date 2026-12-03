@@ -65,3 +65,11 @@ export const indy500GroupForQualifyingPosition = (position: number): number | nu
 
   return Math.min(INDY_500_PICK_GROUP_COUNT, Math.floor((position - 1) / 4) + 1);
 };
+
+export const hasCompleteIndyQualifyingField = (
+  rows: readonly { qualifying_position: number | null; group_number: number }[]
+): boolean =>
+  rows.length === INDY_500_QUALIFYING_FIELD_SIZE &&
+  new Set(rows.map(row => row.qualifying_position)).size === INDY_500_QUALIFYING_FIELD_SIZE &&
+  rows.every(row => row.qualifying_position !== null &&
+    indy500GroupForQualifyingPosition(row.qualifying_position) === row.group_number);

@@ -11,7 +11,7 @@ const read = name => readFileSync(new URL(name, root), "utf8");
 const schema = read("supabase/schema.sql");
 const original = read("supabase/migrations/20260730_atomic_picks_and_season_recovery.sql");
 const hardening = read("supabase/migrations/20260725_harden_race_and_season_operations.sql");
-const opening = read("supabase/migrations/20260831_harden_season_rollover_registration.sql");
+const release = read("supabase/migrations/20261201_race_week_pick_release.sql");
 const migration = read("supabase/migrations/20260930_idempotent_pick_saves.sql");
 const extract = (text, kind, name) => {
   const start = text.indexOf(kind === "table" ? `create table if not exists public.${name} (` : `create or replace function public.${name}(`);
@@ -27,14 +27,13 @@ const bootstrap = [
    create schema auth; create schema extensions; create extension pgcrypto with schema extensions;
    create table auth.users(id uuid primary key);
    create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+   create function auth.role() returns text language sql stable as $$ select current_setting('request.jwt.claim.role', true) $$;
    grant usage on schema public, auth to authenticated, anon, service_role;`,
-  ...["profiles", "drivers", "league_seasons", "season_participants", "app_metadata", "races", "picks", "race_driver_groups"].map(name => extract(schema, "table", name)),
+  ...["profiles", "drivers", "league_seasons", "season_participants", "app_metadata", "races", "picks", "race_driver_groups", "pick_reminders"].map(name => extract(schema, "table", name)),
   extract(original, "table", "pick_submission_versions"),
   extract(schema, "function", "set_updated_at"),
   extract(schema, "function", "is_registered_for_season"),
-  extract(opening, "function", "pick_window_opens_at"),
-  extract(opening, "function", "enforce_pick_deadline"),
-  extract(hardening, "function", "ensure_race_pick_field_snapshot"),
+  release,
   extract(hardening, "function", "validate_pick_groups"),
   extract(original, "function", "record_pick_submission_version"),
   `create trigger trg_enforce_pick_deadline before insert or update on public.picks for each row execute function public.enforce_pick_deadline();
@@ -61,14 +60,16 @@ const saveSql = (race = 1, speed = "135.500", ids = standard) => `select public.
 const save = (...args) => JSON.parse(asUser(saveSql(...args)));
 const count = () => Number(sql("select count(*) from public.pick_submission_versions;"));
 const row = (race = 1) => sql(`select to_jsonb(pick) from public.picks pick where user_id='${A}' and race_id=${race};`);
+// Use the end of this Indianapolis week so the fixtures are open on every day of the week.
+const sunday = "((date_trunc('week', now() at time zone 'America/Indiana/Indianapolis') + interval '7 days' - interval '1 microsecond') at time zone 'America/Indiana/Indianapolis')";
 const reset = () => sql(`truncate public.profiles, public.league_seasons, public.drivers restart identity cascade;
   insert into public.profiles(id,team_name) values('${A}','Fixture A'),('${B}','Fixture B');
   insert into public.league_seasons(id,season_year,display_name,status) values(1,2027,'Fixture 2027','active');
   insert into public.season_participants(season_id,profile_id,status,registered_at) values(1,'${A}','registered',now());
   insert into public.drivers(id,driver_name,current_standing,group_number) select n,'Fixture Driver '||n,n,least(6,((n-1)/2)+1) from generate_series(1,33) n;
   insert into public.races(id,season_id,round_number,race_name,qualifying_start_at,race_date,pick_window_key) values
-    (1,1,1,'Fixture Race 1',now()+interval '1 day',now()+interval '2 days','00000000-0000-4000-8000-000000000010'),
-    (2,1,2,'Fixture Race 2',now()+interval '1 day',now()+interval '3 days','00000000-0000-4000-8000-000000000010');`);
+    (1,1,1,'Fixture Race 1',${sunday},${sunday},'00000000-0000-4000-8000-000000000010'),
+    (2,1,2,'Fixture Race 2',${sunday},${sunday},'00000000-0000-4000-8000-000000000010');`);
 let checks = 0, started = false;
 const check = (name, fn) => { fn(); checks++; console.log("PASS " + name); };
 try {
@@ -81,7 +82,7 @@ try {
     catch { await new Promise(resolve => setTimeout(resolve, 200)); }
   }
   assert.ok(ready);
-  sql(bootstrap); sql(migration); sql(migration);
+  sql(bootstrap); sql(release); sql(migration); sql(migration);
   sql(`insert into auth.users values('${A}'),('${B}');`);
   reset();
   check("migration can be reapplied and authenticated first saves retain the response contract", () => {
@@ -129,7 +130,7 @@ try {
   check("unchanged submits still enforce the qualifying deadline", () => {
     sql("update public.races set qualifying_start_at=now()-interval '1 hour' where id=1;");
     assert.throws(() => save(1,"135.501",same), /qualifying has already started/);
-    sql("update public.races set qualifying_start_at=now()+interval '1 day' where id=1;");
+    sql("update public.races set qualifying_start_at=race_date where id=1;");
   });
   check("invalid speed, missing, duplicate and swapped drivers are still rejected", () => {
     assert.throws(() => save(1,"0"), /average speed/);
@@ -153,9 +154,45 @@ try {
     save(1,"135.501",same); assert.equal(count(),total);
   });
   reset();
-  check("opening-week no-op attempts still enforce six days before qualifying", () => {
-    save(); sql("update public.races set field_frozen_at=null,qualifying_start_at=now()+interval '8 days',race_date=now()+interval '9 days';");
-    assert.throws(() => save(), /opens six days before qualifying/);
+  check("even a frozen window and an identical save must wait for race-week Monday", () => {
+    save(); sql("update public.races set qualifying_start_at=now()+interval '8 days',race_date=now()+interval '9 days';");
+    assert.throws(() => save(), /Picks open Monday/);
+    assert.throws(() => sql("set role service_role; select public.ensure_race_pick_field_snapshot(1);"), /Picks open Monday/);
+    assert.throws(() => asUser("select public.ensure_race_pick_field_snapshot(1);"), /permission denied/);
+  });
+  check("shared windows use the earliest non-archived race and Indianapolis midnight across DST", () => {
+    for (const [raceDate, mondayUtc] of [
+      ["2027-03-14T23:00:00-04:00", "2027-03-08T05:00:00Z"],
+      ["2027-11-07T23:00:00-05:00", "2027-11-01T04:00:00Z"]
+    ]) {
+      const actual = sql(`begin; set time zone 'Pacific/Auckland';
+        update public.races set qualifying_start_at='${raceDate}', race_date='${raceDate}' where id=1;
+        update public.races set qualifying_start_at='${raceDate}', race_date=timestamptz '${raceDate}'+interval '1 day' where id=2;
+        select public.pick_window_opens_at(2) = timestamptz '${mondayUtc}';
+        update public.races set is_archived=true where id=1;
+        select public.pick_window_opens_at(2) > timestamptz '${mondayUtc}'; rollback;`);
+      assert.equal(actual, "t\nt");
+    }
+  });
+  reset();
+  check("pending deliveries recheck Monday and previous results immediately before send", () => {
+    sql(`update public.races set qualifying_start_at=least(race_date, now()+interval '3 hours');
+      insert into public.pick_reminders(id,race_id,user_id,reminder_type,channel,recipient)
+      values(1,1,'${A}','4h','email','fixture@example.invalid');`);
+    const valid = () => JSON.parse(sql("set request.jwt.claim.role='service_role'; select public.validate_pick_reminder_delivery(1);")).valid;
+    assert.equal(valid(), true);
+    sql("update public.races set race_date=now()+interval '8 days';");
+    assert.equal(valid(), false);
+    sql(`update public.races set race_date=${sunday}, round_number=round_number+2;
+      insert into public.races(id,season_id,round_number,race_name,qualifying_start_at,race_date,pick_window_key)
+      select n+2,1,n,'Previous '||n,now()-interval '2 days',now()-interval '1 day','00000000-0000-4000-8000-000000000020'::uuid from generate_series(1,2)n;
+      update public.races set results_status='published' where id=3;`);
+    assert.equal(valid(), false);
+    assert.throws(() => save(), /results are published for: Previous 2/);
+    sql("update public.races set results_status='published' where id=4;");
+    assert.equal(valid(), true);
+    sql("update public.races set pick_format='indy_500', race_date=qualifying_start_at where id=1;");
+    assert.equal(valid(), false);
   });
   reset();
   sql("update public.races set pick_format='indy_500' where id=1;insert into public.race_driver_groups(race_id,driver_id,group_number,qualifying_position) select 1,n,least(8,((n-1)/4)+1),n from generate_series(1,33)n;");

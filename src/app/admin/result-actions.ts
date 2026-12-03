@@ -259,6 +259,7 @@ export async function importIndy500QualifyingOrderAction(formData: FormData) {
 
   revalidatePath("/admin");
   revalidatePath("/picks");
+  revalidatePath("/dashboard");
   revalidatePath("/leaderboard");
 
   const ignoredSummary =

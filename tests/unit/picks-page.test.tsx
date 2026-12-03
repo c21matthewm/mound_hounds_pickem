@@ -42,8 +42,10 @@ const picks = races.map((race) => ({
   ...Object.fromEntries(drivers.map((driver) => [`driver_group${driver.group_number}_id`, driver.id]))
 }));
 
-function withSavedPicks(count: number) {
-  const tables = { races, picks: picks.slice(0, count), drivers, race_driver_groups: [] };
+function withSavedPicks(count: number, schedule = races, field: {
+  race_id: number; driver_id: number; group_number: number; qualifying_position: number
+}[] = [], roster = drivers) {
+  const tables = { races: schedule, picks: picks.slice(0, count), drivers: roster, race_driver_groups: field };
   mocks.from.mockImplementation((table: keyof typeof tables) => {
     const response = { data: tables[table], error: null };
     const result = Promise.resolve(response);
@@ -85,7 +87,7 @@ describe("pick form doubleheader badges", () => {
   it.each([
     ["2027-05-31T12:00:00Z", 0, false, ["Needs picks", "Needs picks"]],
     ["2027-05-31T12:00:00Z", 1, false, ["Saved", "Needs picks"]],
-    ["2027-05-31T12:00:00Z", 0, true, ["Results Needed", "Results Needed"]],
+    ["2027-05-31T12:00:00Z", 0, true, ["Waiting for results", "Waiting for results"]],
     ["2027-06-01T12:00:00Z", 0, false, ["Locked", "Locked"]],
     ["2027-06-01T12:00:00Z", 1, false, ["Saved &amp; locked", "Locked"]],
     ["2027-06-01T12:00:00Z", 2, false, ["Saved &amp; locked", "Saved &amp; locked"]]
@@ -116,8 +118,46 @@ describe("pick form doubleheader badges", () => {
     withSavedPicks(0);
     vi.setSystemTime(new Date("2027-05-24T12:00:00Z"));
     const html = await renderPicks();
-    expect(html).toContain("Opening-round picks are scheduled");
+    expect(html).toContain("Monday, May 31 at midnight Indianapolis time");
+    expect(html).not.toContain('name="average_speed"');
+    expect(mocks.from.mock.calls).toEqual([["races"], ["picks"]]);
     expect(html).not.toContain("Needs picks");
+  });
+});
+
+describe("Indy 500 release", () => {
+  const indy = [{ ...races[0], pick_format: "indy_500", pick_window_key: "indy" }];
+  const field = Array.from({ length: 33 }, (_, i) => ({
+    driver_id: i + 1, group_number: Math.min(8, Math.floor(i / 4) + 1),
+    qualifying_position: i + 1, race_id: indy[0].id
+  }));
+  const roster = field.map(({ driver_id }) => ({
+    ...drivers[0], driver_name: `Qualifier ${driver_id}`, id: driver_id
+  }));
+
+  it.each([
+    { rows: [] },
+    { rows: field.slice(0, 32) },
+    { rows: field.map(row => ({ ...row, group_number: 1 })) }
+  ])(
+    "hides the editor for incomplete or incorrectly grouped qualifying rows",
+    async ({ rows }) => {
+      withSavedPicks(0, indy, rows, roster);
+      vi.setSystemTime(new Date("2027-06-01T12:00:00Z"));
+      const html = await renderPicks();
+      expect(html).toContain("Waiting for Indy 500 qualifying");
+      expect(html).not.toContain('name="average_speed"');
+      expect(html).not.toContain("Qualifier 1");
+    }
+  );
+
+  it("opens all eight groups after the official field is imported", async () => {
+    withSavedPicks(0, indy, field, roster);
+    vi.setSystemTime(new Date("2027-06-01T12:00:00Z"));
+    const html = await renderPicks();
+    expect(html).toContain("Qualifying Position: 33");
+    expect(html).toContain('name="driver_group8_id"');
+    expect(html).toContain('name="average_speed"');
   });
 });
 

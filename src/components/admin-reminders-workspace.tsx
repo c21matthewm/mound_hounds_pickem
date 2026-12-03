@@ -8,7 +8,7 @@ type Props = {
   emailEnabled: boolean; pushEnabled?: boolean; reminderQueue: AdminReminderQueueHealth | null; reminderPreview: AdminReminderPreview | null;
   retryFailedRemindersAction: (data: FormData) => void | Promise<void>;
   sendReminderTestAction: (data: FormData) => void | Promise<void>;
-  nextRace: {expectedPickCount: number; pickCount: number; roundLabel: string; roundNumber: number; raceName: string; pickLockAt: string; previousResultsStatus: string} | null;
+  nextRace: {expectedPickCount: number; pickCount: number; roundLabel: string; roundNumber: number; raceName: string; pickLockAt: string; releaseStatus: string} | null;
 };
 export function AdminRemindersWorkspace({ selectedRaceId, emailEnabled, pushEnabled=false, reminderQueue, reminderPreview, retryFailedRemindersAction, sendReminderTestAction, nextRace }: Props) {
  const permanentReminderFailures = reminderQueue?.permanentFailed ?? 0;
@@ -30,7 +30,7 @@ export function AdminRemindersWorkspace({ selectedRaceId, emailEnabled, pushEnab
                 Locks {formatHealthTime(nextRace.pickLockAt)}
               </p>
               <p className="mt-2 text-sm font-medium text-slate-700">
-                {nextRace.previousResultsStatus}
+                {nextRace.releaseStatus}
               </p>
             </>
           ) : null}
@@ -113,6 +113,7 @@ export function AdminRemindersWorkspace({ selectedRaceId, emailEnabled, pushEnab
                       ? `${item.sentCount} sent`
                       : item.status === "due"
                         ? "Due now"
+                        : item.status === "held" ? "Waiting for picks to open"
                         : item.status === "passed"
                           ? "Passed"
                           : "Scheduled"}

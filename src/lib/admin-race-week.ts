@@ -1,6 +1,7 @@
 import type { RaceRow } from "@/app/admin/admin-types";
-import { pickWindowOpensAt, racesInPickWindow } from "@/lib/pick-windows";
+import { pickWindowOpensAt, pickWindowReleaseState, racesInPickWindow } from "@/lib/pick-windows";
 import { previousPickWindowRaces } from "@/lib/pickem-results-gate";
+import { formatLeagueDateTime } from "@/lib/timezone";
 import { pickLockAtForRace } from "@/lib/race-format";
 export const RACE_WEEK_PHASES = ["preparation", "picks", "results", "winner"] as const;
 export type RaceWeekPhase = typeof RACE_WEEK_PHASES[number];
@@ -24,15 +25,19 @@ export function missingPickParticipants<T extends { id: string }>(participants: 
 }
 
 /** A display hint only: the database rechecks readiness atomically on submit. */
-export function raceFieldFreezeState(race: RaceRow, seasonRaces: RaceRow[], now: number): {disabled: boolean; message: string} {
+export function raceFieldFreezeState(race: RaceRow, seasonRaces: RaceRow[], now: number, awaitingIndyQualifying: boolean): {disabled: boolean; message: string} {
   const window = racesInPickWindow(seasonRaces, race);
   if (!window.length || race.is_archived) return {disabled: true, message: "Select a race in the active calendar."};
   if (window.every(item => Boolean(item.field_frozen_at))) return {disabled: true, message: "The field is saved for every race in this pick window."};
   if (window.some(item => !Number.isFinite(Date.parse(pickLockAtForRace(item))) || Date.parse(pickLockAtForRace(item)) <= now)) return {disabled: true, message: "This pick window has closed. The saved field cannot be changed here."};
-  const opensAt = pickWindowOpensAt(seasonRaces, window);
-  if (opensAt && Date.parse(opensAt) > now) return {disabled: true, message: "Opening-round fields can freeze starting six days before qualifying."};
   try {
-    if (previousPickWindowRaces(seasonRaces, race).some(item => item.results_status !== "published")) return {disabled: true, message: "Publish every race in the previous pick window before freezing this field."};
+    const opensAt = pickWindowOpensAt(window);
+    if (!opensAt) return {disabled: true, message: "Select a race in the active calendar."};
+    const previousResultsPublished = previousPickWindowRaces(seasonRaces, race).every(item => item.results_status === "published");
+    const release = pickWindowReleaseState({ opensAt, now, previousResultsPublished, awaitingIndyQualifying });
+    if (release === "scheduled") return {disabled: true, message: `This field can freeze from Monday, ${formatLeagueDateTime(opensAt, { month: "long", day: "numeric" })}, once the previous results are published.`};
+    if (release === "waiting_results") return {disabled: true, message: "Publish every race in the previous pick window before freezing this field."};
+    if (release === "waiting_qualifying") return {disabled: true, message: "Import the complete 33-driver qualifying order before freezing this field."};
   } catch {
     return {disabled: true, message: "The season calendar could not be verified. Refresh before freezing the field."};
   }

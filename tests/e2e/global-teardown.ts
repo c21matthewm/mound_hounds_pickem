@@ -1,8 +1,5 @@
-export default async function globalTeardown() {
-  if (process.env.PW_READ_ONLY === "1") {
-    return;
-  }
+import { cleanupPlaywrightArtifacts } from "./helpers/supabase";
 
-  const { cleanupPlaywrightArtifacts } = await import("./helpers/supabase");
+export default async function globalTeardown() {
   await cleanupPlaywrightArtifacts({ recomputeDriverPoints: true });
 }

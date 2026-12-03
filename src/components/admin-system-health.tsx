@@ -55,7 +55,7 @@ export type AdminReminderPreview = {
     label: string;
     sendAt: string;
     sentCount: number;
-    status: "due" | "passed" | "scheduled" | "sent";
+    status: "due" | "held" | "passed" | "scheduled" | "sent";
   }>;
   subject: string;
   text: string;

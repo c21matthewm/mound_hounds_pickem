@@ -15,15 +15,18 @@ import { getPreviousRaceResultsGate } from "@/lib/pickem-results-gate";
 import {
   nextPickWindow,
   pickWindowOpensAt,
+  pickWindowReleaseState,
   pickWindowRoundLabel,
   racesInPickWindow
 } from "@/lib/pick-windows";
+import { INDY_QUALIFYING_LABEL, INDY_QUALIFYING_MESSAGE, scheduledPickMessage } from "@/lib/pick-release-copy";
 import { pickDraftStorageKey } from "@/lib/pick-draft";
 import { queryStringParam } from "@/lib/query";
 import { raceContextLabel } from "@/lib/race-label";
 import {
   comparePickFieldDriverOrder,
   groupNumbersForCount,
+  hasCompleteIndyQualifyingField,
   normalizeRacePickFormat,
   pickGroupCountForFormat,
   pickLockAtForRace,
@@ -173,32 +176,6 @@ export default async function PicksPage({ searchParams }: PageProps) {
     );
   }
 
-  const pickOpenAt = pickWindowOpensAt(seasonRaces, pickWindow);
-  if (!requestedLockedRace && pickOpenAt && Date.parse(pickOpenAt) > now.getTime()) {
-    const openingRace = pickWindow[0];
-    return (
-      <AuthenticatedPageShell
-        description={`${raceContextLabel({
-          roundNumber: openingRace.round_number,
-          seasonYear: activeSeason.seasonYear
-        })} · ${openingRace.race_name}`}
-        maxWidth="max-w-4xl"
-        title="Pick'em Form"
-      >
-        <CompactNotice className="mt-5" tone="info">
-          <h2 className="font-semibold text-slate-950">Opening-round picks are scheduled</h2>
-          <p className="mt-1 text-sm leading-6">
-            The form opens six days before qualifying, on {formatRaceDate(pickOpenAt)}. Your
-            season registration is already confirmed.
-          </p>
-        </CompactNotice>
-        <ActionLink className="mt-4 w-fit" href="/dashboard" variant="secondary">
-          Back to dashboard
-        </ActionLink>
-      </AuthenticatedPageShell>
-    );
-  }
-
   const pickWindowIds = pickWindow.map((race) => race.id);
   const { data: windowPickRows, error: windowPicksError } = await supabase
     .from("picks")
@@ -227,9 +204,11 @@ export default async function PicksPage({ searchParams }: PageProps) {
   const isIndy500Pickem = racePickFormat === "indy_500";
 
   const picksLocked = Date.parse(pickLockAt) <= now.getTime();
+  const pickOpenAt = pickWindowOpensAt(pickWindow)!;
+  const beforeMonday = now.getTime() < Date.parse(pickOpenAt);
   const selectedMap = selectedByGroup(existingPick, groupNumbers);
   const selectedDriverIds = Object.values(selectedMap).filter((id) => id !== null);
-  const editableField = picksLocked ? null : await Promise.all([
+  const editableField = picksLocked || beforeMonday ? null : await Promise.all([
     getPreviousRaceResultsGate(supabase, selectedRace, {
       includeDiagnostics: profile.role === "admin",
       seasonRaces
@@ -260,9 +239,15 @@ export default async function PicksPage({ searchParams }: PageProps) {
   }
   const raceDriverGroups = (raceDriverGroupsResponse?.data ?? []) as RaceDriverGroupRow[];
   const allDrivers = (driversResponse?.data ?? []) as DriverRow[];
+  const release = picksLocked ? "locked" : pickWindowReleaseState({
+    opensAt: pickOpenAt,
+    now: now.getTime(),
+    previousResultsPublished: !previousResultsBlocked,
+    awaitingIndyQualifying: isIndy500Pickem && !hasCompleteIndyQualifyingField(raceDriverGroups)
+  });
 
   let receiptDrivers: Pick<DriverRow, "id" | "driver_name">[] = allDrivers;
-  if (picksLocked && selectedDriverIds.length > 0) {
+  if (!editableField && selectedDriverIds.length > 0) {
     const { data, error } = await supabase
       .from("drivers")
       .select("id,driver_name")
@@ -305,7 +290,7 @@ export default async function PicksPage({ searchParams }: PageProps) {
       });
       driversByGroup.set(raceGroup.group_number, existing);
     });
-  } else {
+  } else if (!isIndy500Pickem) {
     allDrivers.forEach((driver) => {
       if (!driver.is_active) return;
       const existing = driversByGroup.get(driver.group_number) ?? [];
@@ -336,7 +321,7 @@ export default async function PicksPage({ searchParams }: PageProps) {
   const missingGroups = groupNumbers.filter(
     (groupNumber) => (driversByGroup.get(groupNumber) ?? []).length === 0
   );
-  const canSubmit = missingGroups.length === 0 && !picksLocked && !previousResultsBlocked;
+  const canSubmit = missingGroups.length === 0 && release === "open";
   const pickGroups = groupNumbers.map((groupNumber) => ({
     drivers: (driversByGroup.get(groupNumber) ?? []).map((driver) => ({
       championshipPoints: driver.championship_points,
@@ -358,15 +343,15 @@ export default async function PicksPage({ searchParams }: PageProps) {
         ? "Pick 1 of 4"
         : "Pick 1"
   }));
-  const raceStatusLabel = previousResultsBlocked
-    ? "Waiting on Results"
-    : picksLocked
-      ? "Locked"
-      : "Open";
+  const raceStatusLabel = {
+    scheduled: "Scheduled",
+    waiting_results: "Waiting for results",
+    waiting_qualifying: INDY_QUALIFYING_LABEL,
+    locked: "Locked",
+    open: "Open"
+  }[release];
   const savedFormLabel = picksLocked ? "Saved & locked" : "Saved";
-  const unsavedFormLabel = picksLocked
-    ? "Locked"
-    : previousResultsBlocked ? "Results Needed" : "Needs picks";
+  const unsavedFormLabel = release === "open" ? "Needs picks" : raceStatusLabel;
 
   return (
     <AuthenticatedPageShell
@@ -381,17 +366,20 @@ export default async function PicksPage({ searchParams }: PageProps) {
       <RaceScheduleRefresh
         lockedDraftKey={picksLocked ? pickDraftStorageKey(user.id, selectedRace.id) : undefined}
         pickLockAt={pickLockAt}
-        pollWhileBlocked={previousResultsBlocked || missingGroups.length > 0}
+        pickOpenAt={release === "scheduled" ? pickOpenAt : undefined}
+        pollWhileBlocked={release === "waiting_results" || release === "waiting_qualifying" || (release === "open" && missingGroups.length > 0)}
         raceId={selectedRace.id}
         raceStartAt={selectedRace.race_date}
       />
       <RaceWeekSummary
         banner={picksLocked ? null : selectedRace.title_image_url}
         context={raceContextLabel({ roundNumber: selectedRace.round_number, seasonYear: activeSeason.seasonYear })}
+        description={release === "scheduled" ? scheduledPickMessage(pickOpenAt) :
+          release === "waiting_qualifying" ? INDY_QUALIFYING_MESSAGE : undefined}
         status={raceStatusLabel}
         timing={{ label: isIndy500Pickem ? "Pick Lock (Race Start)" : "Pick deadline", dateTime: pickLockAt }}
         title={selectedRace.race_name}
-        tone={previousResultsBlocked ? "warning" : picksLocked ? "neutral" : "info"}
+        tone={release === "waiting_qualifying" || previousResultsBlocked ? "warning" : picksLocked ? "neutral" : "info"}
       >
         {pickWindow.length > 1 || !picksLocked ? (
           <>
@@ -483,7 +471,7 @@ export default async function PicksPage({ searchParams }: PageProps) {
         </CompactNotice>
       ) : null}
 
-      {!previousResultsBlocked ? (
+      {existingPick || picksLocked || release === "open" ? (
         <PickSubmissionSnapshot
           latestSavedAt={existingPick?.updated_at ?? null}
           lockedRaceId={picksLocked ? selectedRace.id : undefined}
@@ -492,11 +480,11 @@ export default async function PicksPage({ searchParams }: PageProps) {
         />
       ) : null}
 
-      {blockedPreviousResultsGate ? (
+      {release === "waiting_results" && blockedPreviousResultsGate ? (
         <section className="mt-6 rounded-lg border border-cyan-200 bg-cyan-50 p-4 text-sm text-cyan-950">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-semibold text-cyan-950">Form paused until results are posted</h3>
+              <h3 className="font-semibold text-cyan-950">Waiting for results</h3>
               <p className="mt-1 text-cyan-900">{blockedPreviousResultsGate.message}</p>
             </div>
             {profile.role === "admin" ? (
@@ -512,17 +500,12 @@ export default async function PicksPage({ searchParams }: PageProps) {
         </section>
       ) : null}
 
-      {!picksLocked && !previousResultsBlocked && missingGroups.length > 0 ? (
+      {release === "open" && missingGroups.length > 0 ? (
         <CompactNotice className="mt-6" tone="warning">
-          {isIndy500Pickem
-            ? "Picks are unavailable until admin imports the Indianapolis 500 qualifying order with all 33 drivers."
-            : "Picks are unavailable because these groups have no active drivers: "}
-          {!isIndy500Pickem
-            ? `${missingGroups.map((group) => `Group ${group}`).join(", ")}. Update drivers in admin.`
-            : null}
+          Picks are unavailable because these groups have no active drivers: {missingGroups.map((group) => `Group ${group}`).join(", ")}.
         </CompactNotice>
       ) : null}
-      {!picksLocked && !previousResultsBlocked ? (
+      {release === "open" ? (
         <PickemForm
           action={saveWeeklyPickAction}
           canSubmit={canSubmit}

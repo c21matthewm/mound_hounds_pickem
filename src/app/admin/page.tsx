@@ -44,10 +44,12 @@ import { getPreviousRaceResultsGate } from "@/lib/pickem-results-gate";
 import {
   racesInPickWindow,
   pickWindowDisplayName,
+  pickWindowOpensAt,
+  pickWindowReleaseState,
   pickWindowRoundLabel
 } from "@/lib/pick-windows";
 import { queryStringParam } from "@/lib/query";
-import { pickLockAtForRace } from "@/lib/race-format";
+import { hasCompleteIndyQualifyingField, pickLockAtForRace } from "@/lib/race-format";
 import {
   summarizeReminderQueue,
   type ReminderQueueRow
@@ -79,6 +81,7 @@ import type {
 
 import {
   buildScoringAudits,
+  formatDateTime,
   loadAdminFeedback,
   loadAdminPicks,
   loadAdminRaces,
@@ -243,7 +246,8 @@ export default async function AdminPage({ searchParams }: PageProps) {
   const resultRaceIds = selectedResultRace ? [selectedResultRace.id] : [];
   const loadResults = isRaceWeek && raceWeekPhase === "results" && resultRaceIds.length > 0;
   const loadField = isRaceWeek && resultRaceIds.length > 0 &&
-    (raceWeekPhase === "results" || (raceWeekPhase === "preparation" && selectedResultRace?.field_frozen_at));
+    (raceWeekPhase === "results" || (raceWeekPhase === "preparation" && selectedResultRace?.field_frozen_at) ||
+      ((raceWeekPhase === "preparation" || raceWeekPhase === "picks") && selectedResultRace?.pick_format === "indy_500"));
   const [resultsResponse, picksResponse, raceDriverGroupsResponse] = await Promise.all([
     loadResults ? paginatedAdminLoad<ResultRow>("active-season race results", (from, to) =>
       supabase.from("results").select("id,race_id,driver_id,points")
@@ -386,7 +390,7 @@ export default async function AdminPage({ searchParams }: PageProps) {
   let healthNextRace: HealthRaceRow | null = null;
   let healthNextRaces: HealthRaceRow[] = [];
   let healthPickCount = 0;
-  let healthPreviousResultsStatus = "No upcoming race is scheduled.";
+  let healthReleaseStatus = "No upcoming race is scheduled.";
   let healthSchemaVersion: string | null = null;
   let healthCapabilities = parseAdminCapabilities(null, true);
   let healthReminderRows: AdminReminderHealthRow[] = [];
@@ -547,8 +551,18 @@ export default async function AdminPage({ searchParams }: PageProps) {
       }>).filter(row => registeredProfileIds.has(row.user_id));
       missingParticipants = missingPickParticipants(activeParticipants, healthNextRaces.map(race => race.id), healthPickRows);
       healthPickCount = healthPickRows.length;
-      healthPreviousResultsStatus =
-        gate.status === "ready" ? "Ready: previous results are published." : gate.shortMessage;
+      const opensAt = pickWindowOpensAt(healthNextRaces)!;
+      const release = pickWindowReleaseState({
+        opensAt,
+        now: currentTime,
+        previousResultsPublished: gate.status === "ready",
+        awaitingIndyQualifying: healthNextRace.pick_format === "indy_500" && !hasCompleteIndyQualifyingField(raceDriverGroups)
+      });
+      if (Date.parse(pickDeadline) <= currentTime) healthReleaseStatus = "Picks are locked.";
+      else if (release === "scheduled") healthReleaseStatus = `Picks open from race-week Monday, ${formatDateTime(opensAt)}.`;
+      else if (release === "waiting_results" && gate.status === "blocked") healthReleaseStatus = gate.shortMessage;
+      else if (release === "waiting_qualifying") healthReleaseStatus = "Waiting for Indy 500 qualifying.";
+      else healthReleaseStatus = "The pick window is open.";
       if (reminderWindow) {
         const queueRows = (queueResponse.data ?? []) as ReminderQueueRow[];
         const queueSummary = summarizeReminderQueue(queueRows);
@@ -609,7 +623,7 @@ export default async function AdminPage({ searchParams }: PageProps) {
           const status = sentCount > 0
             ? "sent"
             : reminderWindow?.key === item.key
-              ? "due"
+              ? release === "open" ? "due" : "held"
               : sendTime <= currentTime
                 ? "passed"
                 : "scheduled";
@@ -749,7 +763,7 @@ export default async function AdminPage({ searchParams }: PageProps) {
             nextRace={healthNextRace ? {
               expectedPickCount: registeredProfileIds.size * healthNextRaces.length,
               pickLockAt: pickLockAtForRace(healthNextRace), pickCount: healthPickCount,
-              previousResultsStatus: healthPreviousResultsStatus,
+              releaseStatus: healthReleaseStatus,
               raceName: pickWindowDisplayName(healthNextRaces, healthNextRace.race_name),
               roundLabel: pickWindowRoundLabel(healthNextRaces), roundNumber: healthNextRace.round_number
             } : null} />

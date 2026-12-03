@@ -1,19 +1,11 @@
+import { formatLeagueDateTimeLocalInput, parseLeagueDateTimeLocalInput } from "@/lib/timezone";
+
 export type PickWindowRace = {
   id: number;
   pick_window_key: string;
   race_date: string;
   round_number: number;
 };
-
-export type TimedPickWindowRace = PickWindowRace & {
-  field_frozen_at?: string | null;
-  qualifying_start_at: string;
-};
-
-export const FIRST_PICK_WINDOW_OPEN_DAYS = 6;
-
-const FIRST_PICK_WINDOW_OPEN_LEAD_MS =
-  FIRST_PICK_WINDOW_OPEN_DAYS * 24 * 60 * 60 * 1000;
 
 const byRound = <T extends PickWindowRace>(left: T, right: T): number =>
   left.round_number - right.round_number || left.id - right.id;
@@ -54,32 +46,34 @@ export const pickWindowDisplayName = (
   fallbackRaceName: string
 ): string => (races.length > 1 ? "Doubleheader weekend" : fallbackRaceName);
 
-export const pickWindowOpensAt = <T extends TimedPickWindowRace>(
-  seasonRaces: readonly T[],
-  windowRaces: readonly T[]
+/** The earliest race in a shared window sets its race week in Indianapolis. */
+export const pickWindowOpensAt = (
+  windowRaces: readonly Pick<PickWindowRace, "race_date">[]
 ): string | null => {
-  if (seasonRaces.length === 0 || windowRaces.length === 0) {
-    return null;
-  }
+  if (windowRaces.length === 0) return null;
 
-  if (windowRaces.some((race) => Boolean(race.field_frozen_at))) {
-    return null;
-  }
+  const earliestStart = Math.min(...windowRaces.map(race => Date.parse(race.race_date)));
+  if (!Number.isFinite(earliestStart)) throw new Error("Invalid pick window race date.");
 
-  const firstSeasonRound = Math.min(...seasonRaces.map((race) => race.round_number));
-  const firstWindowRound = Math.min(...windowRaces.map((race) => race.round_number));
-  if (firstSeasonRound !== firstWindowRound) {
-    return null;
-  }
+  // Do weekday arithmetic on the local calendar, then resolve the offset at Monday midnight.
+  const raceDay = formatLeagueDateTimeLocalInput(new Date(earliestStart).toISOString()).slice(0, 10);
+  const monday = new Date(raceDay + "T00:00:00Z");
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const opensAt = parseLeagueDateTimeLocalInput(monday.toISOString().slice(0, 10) + "T00:00");
+  if (!opensAt) throw new Error("Invalid race-week Monday.");
+  return opensAt;
+};
 
-  const qualifyingStarts = windowRaces
-    .map((race) => Date.parse(race.qualifying_start_at))
-    .filter(Number.isFinite);
-  if (qualifyingStarts.length !== windowRaces.length) {
-    return null;
-  }
-
-  return new Date(
-    Math.min(...qualifyingStarts) - FIRST_PICK_WINDOW_OPEN_LEAD_MS
-  ).toISOString();
+export const pickWindowReleaseState = ({
+  opensAt, now, previousResultsPublished, awaitingIndyQualifying
+}: {
+  opensAt: string;
+  now: number;
+  previousResultsPublished: boolean;
+  awaitingIndyQualifying: boolean;
+}) => {
+  if (now < Date.parse(opensAt)) return "scheduled";
+  if (!previousResultsPublished) return "waiting_results";
+  if (awaitingIndyQualifying) return "waiting_qualifying";
+  return "open";
 };

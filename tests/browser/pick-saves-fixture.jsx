@@ -180,7 +180,7 @@ window.showFrameScene = (maxWidth) => {
   ));
 };
 
-window.showRefreshScene = ({ lockAfter = 1_800_000, pollWhileBlocked = false } = {}) => {
+window.showRefreshScene = ({ lockAfter = 1_800_000, pickOpenAt, pollWhileBlocked = false } = {}) => {
   const pickLockAt = new Date(Date.now() + lockAfter).toISOString();
   const raceStartAt = new Date(Date.now() + lockAfter + 1_800_000).toISOString();
   const version = ++sceneVersion;
@@ -188,7 +188,7 @@ window.showRefreshScene = ({ lockAfter = 1_800_000, pollWhileBlocked = false } =
     root.render(createElement(PwaProvider, { key: version }, createElement("main", null,
       createElement("p", null, "Schedule refresh fixture"),
       createElement("p", null, blocked ? "Waiting for results" : "Picks open"),
-      createElement(RaceScheduleRefresh, { pickLockAt, raceStartAt, pollWhileBlocked: blocked })
+      createElement(RaceScheduleRefresh, { pickLockAt, raceStartAt, pickOpenAt, pollWhileBlocked: blocked })
     )));
   };
   window.publishFixtureResults = () => renderRefreshScene(false);
